@@ -1,0 +1,19 @@
+# --- RStudio ---
+.Rproj.user/
+*.Rproj
+
+# --- Окружение R ---
+.RData
+.Rhistory
+.Ruserdata
+
+# --- renv ---
+renv/library/
+renv/staging/
+renv/cache/
+
+# --- Системные файлы ---
+.DS_Store
+
+# --- Обучающие материалы ---
+tutorials/
