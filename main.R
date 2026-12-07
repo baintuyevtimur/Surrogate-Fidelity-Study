@@ -8,11 +8,165 @@
 # Потихоньку выностить проект в функции и отдельные файлы
 # Фиксировать процесс в журнал и в GIT.
 
+# install.packages("xgboost")
+
 library(tidyverse)
 library(rpart)
 library(rpart.plot)
+library(xgboost)
 
-set.seed(42)
+RANDOM_SEED <- 42
+N_SIM <- 100
+N_OBS <- 500
+
+TRAIN_SIZE <- 0.5
+TEST_SIZE <- 0.3
+
+XGB_PARAMS <- list(
+  objective = "reg:squarederror",
+  eval_metric = "rmse",
+  max_depth = 3,
+  eta = 0.05,
+  subsample = 0.8,
+  colsample_bytree = 0.8,
+  seed = RANDOM_SEED
+)
+
+set.seed(RANDOM_SEED)
+
+
+split_data <- function(data, train_size = 0.5, test_size = 0.3) {
+  stopifnot(
+    is.data.frame(data),
+    train_size > 0,
+    test_size > 0,
+    train_size + test_size < 1
+  )
+
+  n <- nrow(data)
+  indices <- sample(seq_len(n))
+
+  train_idx <- indices[seq_len(floor(n * train_size))]
+
+  test_idx <- indices[
+    seq.int(
+      from = length(train_idx) + 1,
+      length.out = floor(n * test_size)
+    )
+  ]
+
+  valid_idx <- setdiff(indices, c(train_idx, test_idx))
+
+  list(
+    train = data[train_idx, , drop = FALSE],
+    test = data[test_idx, , drop = FALSE],
+    valid = data[valid_idx, , drop = FALSE]
+  )
+}
+
+
+create_surr_train <- function(test, target, teacher_pred_test) {
+  surr_train <- test %>%
+    select(-target) %>%
+    mutate(teacher_pred = teacher_pred_test)
+}
+
+
+calc_metrics <- function(pred, actual) {
+  rmse <- sqrt(mean((pred - actual)^2))
+  mae <- mean(abs(pred - actual))
+
+  r2 <- 1 -
+    sum((pred - actual)^2) /
+      sum((actual - mean(actual))^2)
+
+  cat(sprintf(
+    "\nPerformance\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
+    rmse,
+    mae,
+    r2
+  ))
+}
+
+
+fit_and_pred_xgb <- function(
+  teacher_target,
+  teacher_train,
+  teacher_test,
+  valid,
+  params = XGB_PARAMS,
+  nrounds = 500,
+  early_stopping_rounds = 30
+) {
+  prepare_data <- function(data) {
+    list(
+      x = as.matrix(data %>% select(-all_of(teacher_target))),
+      y = data[[teacher_target]]
+    )
+  }
+  train_data <- prepare_data(teacher_train)
+  test_data <- prepare_data(teacher_test)
+  valid_data <- prepare_data(valid)
+
+  dtrain <- xgb.DMatrix(data = train_data$x, label = train_data$y)
+  dvalid <- xgb.DMatrix(data = valid_data$x, label = valid_data$y)
+  dtest <- xgb.DMatrix(data = test_data$x, label = test_data$y)
+
+  model <- xgb.train(
+    params = params,
+    data = dtrain,
+    nrounds = nrounds,
+    evals = list(train = dtrain, test = dtest), # ?
+    early_stopping_rounds = early_stopping_rounds,
+    verbose = 0
+  )
+
+  pred_test <- predict(model, dtest)
+  pred_valid <- predict(model, dvalid)
+
+  calc_metrics(pred_test, test_data$y)
+
+  return(
+    list(
+      model = model,
+      pred_test = pred_test,
+      pred_valid = pred_valid
+    )
+  )
+}
+
+
+fit_and_pred_lm <- function(
+  target_surr,
+  surr_train,
+  target_valid,
+  valid
+) {
+  predictors <- setdiff(names(surr_train), target_surr)
+
+  formula <- reformulate(
+    termlabels = predictors,
+    response = target_surr
+  )
+
+  model <- lm(
+    formula = formula,
+    data = surr_train
+  )
+
+  valid_x <- valid %>%
+    select(all_of(predictors))
+
+  pred_valid <- predict(
+    model,
+    newdata = valid_x
+  )
+
+  list(
+    model = model,
+    pred_valid = pred_valid
+  )
+}
 
 
 # 1. Load data ------------------------------------------------------------
@@ -24,150 +178,70 @@ data <- read_csv("data/ozone_kang2026.csv")
 glimpse(data)
 sum(is.na(data))
 
-target <- "Y_ozone"
-predictors <- setdiff(names(data), target)
+teacher_target <- "Y_ozone"
 
 
 # 2. Split data -----------------------------------------------------------
 
-train <- data %>% slice_sample(prop = 0.5)
+split_results <- split_data(
+  data,
+  train_size = TRAIN_SIZE,
+  test_size = TEST_SIZE
+)
 
-remaining <- data %>%
-  anti_join(train, by = names(data))
-
-test <- remaining %>% slice_sample(prop = 0.6)
-
-valid <- remaining %>%
-  anti_join(test, by = names(data))
-
+teacher_train <- split_results$train
+teacher_test <- split_results$test
+valid <- split_results$valid
 
 # 3. Train teacher model --------------------------------------------------
 ##### XGBoost и другие модели
-tree_teacher <- rpart(
-  reformulate(predictors, response = target),
-  data = train,
-  method = "anova"
+
+teacher_results <- fit_and_pred_xgb(
+  teacher_target = teacher_target,
+  teacher_train = teacher_train,
+  teacher_test = teacher_test,
+  valid = valid,
+  params = XGB_PARAMS
 )
 
-print(tree_teacher)
-rpart.plot(tree_teacher)
+# Performance
+# RMSE: 4.077
+# MAE: 3.152
+# R2: 0.777
+
+teacher_model <- teacher_results$model
+teacher_pred_test <- teacher_results$pred_test
+teacher_pred_valid <- teacher_results$pred_valid
 
 
-# 4. Evaluate teacher performance ----------------------------------------
+# 4. Prepare surrogate training data --------------------------------------
 
-teacher_pred_test <- predict(
-  tree_teacher,
-  newdata = test %>% select(all_of(predictors))
+surr_train <- create_surr_train(
+  teacher_test,
+  teacher_target,
+  teacher_pred_test
 )
 
-actual_test <- test[[target]]
+# 5. Train linear regression surrogate -----------------------------------
+#### рассмотреть COSSO и MARS
 
-teacher_rmse <- sqrt(mean((teacher_pred_test - actual_test)^2))
-teacher_mae <- mean(abs(teacher_pred_test - actual_test))
-
-teacher_r2 <- 1 -
-  sum((teacher_pred_test - actual_test)^2) /
-    sum((actual_test - mean(actual_test))^2)
-
-cat(sprintf(
-  "\nTeacher performance\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
-  teacher_rmse,
-  teacher_mae,
-  teacher_r2
-))
-
-
-# 5. Prepare surrogate training data --------------------------------------
-
-teacher_pred_surrogate <- predict(
-  tree_teacher,
-  newdata = test %>% select(all_of(predictors))
+surr_results <- fit_and_pred_lm(
+  target_surr = "teacher_pred",
+  surr_train = surr_train,
+  target_valid = teacher_target,
+  valid = valid
 )
 
-surrogate_train <- test %>%
-  select(all_of(predictors)) %>%
-  mutate(teacher_pred = teacher_pred_surrogate)
-
-
-# 6. Train linear regression surrogate -----------------------------------
-#### рассмотреть COSSO и MASR
-lm_surrogate <- lm(
-  reformulate(predictors, response = "teacher_pred"),
-  data = surrogate_train
-)
-
-summary(lm_surrogate)
-
-teacher_pred_valid <- predict(
-  tree_teacher,
-  newdata = valid %>% select(all_of(predictors))
-)
-
-lm_pred_valid <- predict(
-  lm_surrogate,
-  newdata = valid %>% select(all_of(predictors))
-)
-
+surr_model <- surr_results$model
+surr_pred_valid <- surr_results$pred_valid
 
 # 7. Evaluate linear surrogate fidelity ----------------------------------
 #### сложность суррогата, стабильность, вычислительные зартраты
 #### оценка неопределенности
 #### графики и диагностика
 
-lm_fidelity_rmse <- sqrt(mean(
-  (lm_pred_valid - teacher_pred_valid)^2
-))
-
-lm_fidelity_mae <- mean(abs(
-  lm_pred_valid - teacher_pred_valid
-))
-
-lm_fidelity_r2 <- 1 -
-  sum((lm_pred_valid - teacher_pred_valid)^2) /
-    sum((teacher_pred_valid - mean(teacher_pred_valid))^2)
-
-cat(sprintf(
-  "\nLinear surrogate fidelity\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
-  lm_fidelity_rmse,
-  lm_fidelity_mae,
-  lm_fidelity_r2
-))
-
-
-# 8. Train decision tree surrogate ---------------------------------------
-
-tree_surrogate <- rpart(
-  reformulate(predictors, response = "teacher_pred"),
-  data = surrogate_train,
-  method = "anova"
-)
-
-print(tree_surrogate)
-rpart.plot(tree_surrogate)
-
-tree_pred_valid <- predict(
-  tree_surrogate,
-  newdata = valid %>% select(all_of(predictors))
-)
-
-
-# 9. Evaluate decision tree surrogate fidelity ---------------------------
-
-tree_fidelity_rmse <- sqrt(mean(
-  (tree_pred_valid - teacher_pred_valid)^2
-))
-
-tree_fidelity_mae <- mean(abs(
-  tree_pred_valid - teacher_pred_valid
-))
-
-tree_fidelity_r2 <- 1 -
-  sum((tree_pred_valid - teacher_pred_valid)^2) /
-    sum((teacher_pred_valid - mean(teacher_pred_valid))^2)
-
-cat(sprintf(
-  "\nDecision tree surrogate fidelity\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
-  tree_fidelity_rmse,
-  tree_fidelity_mae,
-  tree_fidelity_r2
-))
+calc_metrics(surr_pred_valid, teacher_pred_valid)
+# Performance
+# RMSE: 2.714
+# MAE: 2.215
+# R2: 0.827
