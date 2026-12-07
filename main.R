@@ -12,13 +12,14 @@
 # install.packages("earth")
 
 library(tidyverse)
+library(tibble)
 library(rpart)
 library(rpart.plot)
 library(xgboost)
 library(earth)
 
 RANDOM_SEED <- 42
-N_SIM <- 100
+N_SIM <- 1
 N_OBS <- 500
 
 TRAIN_SIZE <- 0.5
@@ -82,12 +83,19 @@ calc_metrics <- function(pred, actual) {
     sum((pred - actual)^2) /
       sum((actual - mean(actual))^2)
 
-  cat(sprintf(
-    "\nPerformance\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
-    rmse,
-    mae,
-    r2
-  ))
+  # cat(sprintf(
+  #   "\nPerformance\nRMSE: %.3f\nMAE: %.3f\nR2: %.3f\n",
+  #   rmse,
+  #   mae,
+  #   r2
+  # ))
+  return(
+    list(
+      rmse = rmse,
+      mae = mae,
+      r2 = r2
+    )
+  )
 }
 
 
@@ -122,11 +130,13 @@ fit_and_pred_xgb <- function(
     early_stopping_rounds = early_stopping_rounds,
     verbose = 0
   )
-
+  # if (!isTRUE(model$converged)) {     этот пример для gml а надо для xgb
+  #   stop("Teacher model did not converge")
+  # }
   pred_test <- predict(model, dtest)
   pred_valid <- predict(model, dvalid)
 
-  calc_metrics(pred_test, test_data$y)
+  # print(calc_metrics(pred_test, test_data$y))
 
   return(
     list(
@@ -157,7 +167,9 @@ fit_and_pred_mars <- function(
     degree = 2,
     nprune = 10
   )
-
+  # if (!isTRUE(model$converged)) {     этот пример для gml а надо для mars
+  #   stop("Surrogate model did not converge")
+  # }
   valid_x <- valid %>%
     select(all_of(predictors))
 
@@ -173,70 +185,125 @@ fit_and_pred_mars <- function(
 }
 
 
-# 1. Load data ------------------------------------------------------------
+failed_simulations <- tibble(
+  simulation = integer(),
+  error = character()
+)
+
+dgm1_estimands <- tibble(
+  simulation = integer(),
+  rmse = double(),
+  mae = double(),
+  r2 = double()
+)
+
+i <- 1
 data <- read_csv("data/ozone_kang2026.csv")
+while (i <= N_SIM) {
+  # print(paste("Simulation number:", i))
+  if (i %% 200 == 0) {
+    print(paste("Simulation number:", i))
+  }
+  result <- tryCatch(
+    {
+      # 1. Load data ------------------------------------------------------------
 
-glimpse(data)
-sum(is.na(data))
+      # glimpse(data)
+      # sum(is.na(data))
 
-teacher_target <- "Y_ozone"
+      teacher_target <- "Y_ozone"
 
+      # 2. Split data -----------------------------------------------------------
 
-# 2. Split data -----------------------------------------------------------
+      split_results <- split_data(
+        data,
+        train_size = TRAIN_SIZE,
+        test_size = TEST_SIZE
+      )
 
-split_results <- split_data(
-  data,
-  train_size = TRAIN_SIZE,
-  test_size = TEST_SIZE
-)
+      teacher_train <- split_results$train
+      teacher_test <- split_results$test
+      valid <- split_results$valid
 
-teacher_train <- split_results$train
-teacher_test <- split_results$test
-valid <- split_results$valid
+      # 3. Train teacher --------------------------------------------------
 
-# 3. Train teacher --------------------------------------------------
+      teacher_results <- fit_and_pred_xgb(
+        teacher_target = teacher_target,
+        teacher_train = teacher_train,
+        teacher_test = teacher_test,
+        valid = valid,
+        params = XGB_PARAMS
+      )
 
-teacher_results <- fit_and_pred_xgb(
-  teacher_target = teacher_target,
-  teacher_train = teacher_train,
-  teacher_test = teacher_test,
-  valid = valid,
-  params = XGB_PARAMS
-)
+      teacher_model <- teacher_results$model
+      teacher_pred_test <- teacher_results$pred_test
+      teacher_pred_valid <- teacher_results$pred_valid
 
-teacher_model <- teacher_results$model
-teacher_pred_test <- teacher_results$pred_test
-teacher_pred_valid <- teacher_results$pred_valid
+      # Performance
+      # RMSE: 4.077
+      # MAE: 3.152
+      # R2: 0.777
 
-# Performance
-# RMSE: 4.077
-# MAE: 3.152
-# R2: 0.777
+      # 4. Prepare surrogate training data --------------------------------------
 
-# 4. Prepare surrogate training data --------------------------------------
+      surr_train <- create_surr_train(
+        teacher_test,
+        teacher_target,
+        teacher_pred_test
+      )
 
-surr_train <- create_surr_train(
-  teacher_test,
-  teacher_target,
-  teacher_pred_test
-)
+      # 5. Train surrogate -----------------------------------
 
-# 5. Train surrogate -----------------------------------
+      surr_results <- fit_and_pred_mars(
+        target_surr = "teacher_pred",
+        surr_train = surr_train,
+        target_valid = teacher_target,
+        valid = valid
+      )
 
-surr_results <- fit_and_pred_mars(
-  target_surr = "teacher_pred",
-  surr_train = surr_train,
-  target_valid = teacher_target,
-  valid = valid
-)
+      surr_model <- surr_results$model
+      surr_pred_valid <- surr_results$pred_valid
 
-surr_model <- surr_results$model
-surr_pred_valid <- surr_results$pred_valid
+      # 6. Evaluate fidelity ----------------------------------
 
-# 6. Evaluate fidelity ----------------------------------
+      fidelity_results <- calc_metrics(surr_pred_valid, teacher_pred_valid)
+      # print("Fidelity results: ")
+      # print(fidelity_results)
+      if (any(!is.finite(unlist(fidelity_results)))) {
+        stop("Non-finite metric values")
+      }
+      fidelity_results
+    },
+    error = function(e) {
+      failed_simulations <<- failed_simulations %>%
+        add_row(
+          simulation = i,
+          error = conditionMessage(e)
+        )
 
-calc_metrics(surr_pred_valid, teacher_pred_valid)
-# Performance
-# RMSE: 2.534
-# MAE: 1.971
-# R2: 0.849
+      NULL
+    }
+  )
+  # Performance
+  # RMSE: 2.534
+  # MAE: 1.971
+  # R2: 0.849
+
+  if (is.null(result)) {
+    failed_simulations <<- failed_simulations %>%
+      add_row(
+        simulation = i,
+        error = "Fidelity is empty"
+      )
+  } else {
+    dgm1_estimands <- dgm1_estimands %>%
+      add_row(
+        simulation = i,
+        rmse = result$rmse,
+        mae = result$mae,
+        r2 = result$r2
+      )
+  }
+
+  i <- i + 1
+}
