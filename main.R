@@ -9,11 +9,13 @@
 # Фиксировать процесс в журнал и в GIT.
 
 # install.packages("xgboost")
+# install.packages("earth")
 
 library(tidyverse)
 library(rpart)
 library(rpart.plot)
 library(xgboost)
+library(earth)
 
 RANDOM_SEED <- 42
 N_SIM <- 100
@@ -136,7 +138,7 @@ fit_and_pred_xgb <- function(
 }
 
 
-fit_and_pred_lm <- function(
+fit_and_pred_mars <- function(
   target_surr,
   surr_train,
   target_valid,
@@ -149,9 +151,11 @@ fit_and_pred_lm <- function(
     response = target_surr
   )
 
-  model <- lm(
+  model <- earth(
     formula = formula,
-    data = surr_train
+    data = surr_train,
+    degree = 2,
+    nprune = 10
   )
 
   valid_x <- valid %>%
@@ -170,9 +174,6 @@ fit_and_pred_lm <- function(
 
 
 # 1. Load data ------------------------------------------------------------
-#### реальные данные - это прикладной эксперимент
-#### simulation study - это сгенерированные данные.
-#### ! Заменить на Data-generating mechanisms (DGM) — генерация данных
 data <- read_csv("data/ozone_kang2026.csv")
 
 glimpse(data)
@@ -193,8 +194,7 @@ teacher_train <- split_results$train
 teacher_test <- split_results$test
 valid <- split_results$valid
 
-# 3. Train teacher model --------------------------------------------------
-##### XGBoost и другие модели
+# 3. Train teacher --------------------------------------------------
 
 teacher_results <- fit_and_pred_xgb(
   teacher_target = teacher_target,
@@ -204,15 +204,14 @@ teacher_results <- fit_and_pred_xgb(
   params = XGB_PARAMS
 )
 
-# Performance
-# RMSE: 4.077
-# MAE: 3.152
-# R2: 0.777
-
 teacher_model <- teacher_results$model
 teacher_pred_test <- teacher_results$pred_test
 teacher_pred_valid <- teacher_results$pred_valid
 
+# Performance
+# RMSE: 4.077
+# MAE: 3.152
+# R2: 0.777
 
 # 4. Prepare surrogate training data --------------------------------------
 
@@ -222,10 +221,9 @@ surr_train <- create_surr_train(
   teacher_pred_test
 )
 
-# 5. Train linear regression surrogate -----------------------------------
-#### рассмотреть COSSO и MARS
+# 5. Train surrogate -----------------------------------
 
-surr_results <- fit_and_pred_lm(
+surr_results <- fit_and_pred_mars(
   target_surr = "teacher_pred",
   surr_train = surr_train,
   target_valid = teacher_target,
@@ -235,13 +233,10 @@ surr_results <- fit_and_pred_lm(
 surr_model <- surr_results$model
 surr_pred_valid <- surr_results$pred_valid
 
-# 7. Evaluate linear surrogate fidelity ----------------------------------
-#### сложность суррогата, стабильность, вычислительные зартраты
-#### оценка неопределенности
-#### графики и диагностика
+# 6. Evaluate fidelity ----------------------------------
 
 calc_metrics(surr_pred_valid, teacher_pred_valid)
 # Performance
-# RMSE: 2.714
-# MAE: 2.215
-# R2: 0.827
+# RMSE: 2.534
+# MAE: 1.971
+# R2: 0.849
