@@ -1,8 +1,5 @@
 # Data tools --------------------------------------------------------------
 
-source("R scripts/global_variables.R")
-
-
 generate_data <- function(
   n,
   p = 20,
@@ -130,6 +127,6 @@ split_data <- function(data, teacher_size = 0.4, surr_size = 0.4) {
 
 update_surr_train <- function(test, target, teacher_pred_test) {
   surr_train <- test %>%
-    select(-target) %>%
+    select(-all_of(target)) %>%
     mutate(teacher_pred = teacher_pred_test)
 }

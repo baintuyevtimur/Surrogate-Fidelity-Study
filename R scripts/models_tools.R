@@ -1,14 +1,11 @@
 # Models tools ------------------------------------------------------------
 
-source("R scripts/global_variables.R")
-
-
 # Teacher models:  --------------------------------------------------------
 
 fit_and_pred_xgb <- function(
-  teacher_target,
+  target,
   teacher_train,
-  teacher_test,
+  surr_train,
   reference,
   params = XGB_PARAMS,
   nrounds = 500,
@@ -16,23 +13,23 @@ fit_and_pred_xgb <- function(
 ) {
   prepare_data <- function(data) {
     list(
-      x = as.matrix(data %>% select(-all_of(teacher_target))),
-      y = data[[teacher_target]]
+      x = as.matrix(data %>% select(-all_of(target))),
+      y = data[[target]]
     )
   }
   train_data <- prepare_data(teacher_train)
-  test_data <- prepare_data(teacher_test)
+  test_data <- prepare_data(surr_train)
   reference_data <- prepare_data(reference)
 
   dtrain <- xgb.DMatrix(data = train_data$x, label = train_data$y)
-  dreference <- xgb.DMatrix(data = reference_data$x, label = reference_data$y)
+  dreference <- xgb.DMatrix(data = reference_data$x)
   dtest <- xgb.DMatrix(data = test_data$x, label = test_data$y)
 
   model <- xgb.train(
     params = params,
     data = dtrain,
     nrounds = nrounds,
-    evals = list(train = dtrain, test = dtest), # ?
+    evals = list(train = dtrain, validation = dtest),
     early_stopping_rounds = early_stopping_rounds,
     verbose = 0
   )
@@ -57,29 +54,31 @@ fit_and_pred_xgb <- function(
 # Surrogate models:  ------------------------------------------------------
 
 fit_and_pred_mars <- function(
-  target_surr,
+  target,
   surr_train,
-  target_reference,
-  reference
+  reference_target,
+  reference,
+  degree = 1,
+  nprune = NULL
 ) {
-  surr_predictors <- setdiff(names(surr_train), target_surr)
+  surr_predictors <- setdiff(names(surr_train), target)
 
   formula <- reformulate(
     termlabels = surr_predictors,
-    response = target_surr
+    response = target
   )
 
   model <- earth(
     formula = formula,
     data = surr_train,
-    degree = 2,
-    nprune = 10
+    degree = degree,
+    nprune = nprune
   )
   # if (!isTRUE(model$converged)) {     этот пример для gml а надо для mars
   #   stop("Surrogate model did not converge")
   # }
 
-  reference_predictors <- setdiff(names(reference), target_reference)
+  reference_predictors <- setdiff(names(reference), reference_target)
   reference_x <- reference %>%
     select(all_of(reference_predictors))
 

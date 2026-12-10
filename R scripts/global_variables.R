@@ -15,7 +15,7 @@ SURR_SIZE <- 0.4
 XGB_PARAMS <- list(
   objective = "reg:squarederror",
   eval_metric = "rmse",
-  max_depth = 3,
+  max_depth = 1,
   eta = 0.05,
   subsample = 0.8,
   colsample_bytree = 0.8,

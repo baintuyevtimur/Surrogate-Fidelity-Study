@@ -1,8 +1,5 @@
 # Metrics tools -----------------------------------------------------------
 
-source("R scripts/global_variables.R")
-
-
 calc_metrics <- function(pred, actual) {
   rmse <- sqrt(mean((pred - actual)^2))
   mae <- mean(abs(pred - actual))
