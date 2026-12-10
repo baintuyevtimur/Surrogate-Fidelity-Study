@@ -1,12 +1,12 @@
-# Goal:
-# 1. Load regression data
-# 2. Train a decision tree (teacher)
-# 3. Train surrogate models
-# 4. Evaluate fidelity
-
-# Повторять эскперимент много раз с разными случайными генерациями данных
-# Потихоньку выностить проект в функции и отдельные файлы
-# Фиксировать процесс в журнал и в GIT.
+# Tasks:
+# 1. Implement data generating procedures
+# 2. Find the true estimand-fidelity
+# 3. Implement performance measure calculation procedures
+# 4. Write other surrogate methods
+# 5. Adjust DGM
+# 6. Plots
+# 7. Debug
+# 8. Full Run
 
 # install.packages("xgboost")
 # install.packages("earth")
@@ -20,10 +20,15 @@ library(earth)
 
 RANDOM_SEED <- 42
 N_SIM <- 1
-N_OBS <- 500
 
-TRAIN_SIZE <- 0.5
-TEST_SIZE <- 0.3
+N_OBS <- 5000
+P <- 20
+N_INTERACTIONS <- 1
+RHO <- 0.15
+SNR <- 5
+
+TEACHER_SIZE <- 0.4
+SURR_SIZE <- 0.4
 
 XGB_PARAMS <- list(
   objective = "reg:squarederror",
@@ -38,37 +43,132 @@ XGB_PARAMS <- list(
 set.seed(RANDOM_SEED)
 
 
-split_data <- function(data, train_size = 0.5, test_size = 0.3) {
+generate_data <- function(
+  n,
+  p = 20,
+  n_interactions = 0,
+  rho = 0,
+  snr = 5
+) {
+  # 1. Validate input
+  if (n <= 0 || p < 4) {
+    stop("n must be positive and p must be at least 4.")
+  }
+
+  if (!n_interactions %in% c(0, 1, 2)) {
+    stop("n_interactions must be 0, 1, or 2.")
+  }
+
+  if (n_interactions == 0 && rho != 0) {
+    stop("For an additive DGM, rho must be 0.")
+  }
+
+  if (n_interactions > 0 && (rho <= 0 || rho >= 1)) {
+    stop("For interaction DGM, rho must be between 0 and 1.")
+  }
+
+  if (snr <= 0) {
+    stop("snr must be positive.")
+  }
+
+  # 2. Generate independent predictors
+  X <- matrix(
+    runif(n * p, -1, 1),
+    nrow = n,
+    ncol = p
+  )
+  colnames(X) <- paste0("x", 1:p)
+
+  # 3. Define centered, standardized main effects
+  q1 <- sqrt(2) * sin(pi * X[, 1])
+  q2 <- sqrt(45) / 2 * (X[, 2]^2 - 1 / 3)
+  q3 <- sqrt(3) * X[, 3]
+  q4 <- sqrt(2) * cos(pi * X[, 4])
+
+  # 4. Additive component
+  m <- q1 + q2 + q3 + q4
+
+  # 5. Add interaction components
+  if (n_interactions == 1) {
+    gamma <- sqrt(4 * rho / (1 - rho))
+    h12 <- q1 * q2
+    m <- m + gamma * h12
+  } else if (n_interactions == 2) {
+    gamma <- sqrt(2 * rho / (1 - rho))
+    h12 <- q1 * q2
+    h34 <- q3 * q4
+    m <- m + gamma * h12 + gamma * h34
+  }
+
+  # 6. Set noise variance to maintain constant SNR
+  theoretical_var_m <- 4 / (1 - rho)
+  sigma <- sqrt(theoretical_var_m / snr)
+  epsilon <- rnorm(n, mean = 0, sd = sigma)
+
+  # 7. Generate observed response
+  y <- m + epsilon
+
+  # 8. Return generated data
+  return(list(
+    X = as.data.frame(X),
+    m = m,
+    epsilon = epsilon,
+    y = y,
+    sigma = sigma,
+    rho = rho,
+    n_interactions = n_interactions
+  ))
+}
+
+
+split_data <- function(data, teacher_size = 0.4, surr_size = 0.4) {
   stopifnot(
     is.data.frame(data),
-    train_size > 0,
-    test_size > 0,
-    train_size + test_size < 1
+    teacher_size > 0,
+    surr_size > 0,
+    teacher_size + surr_size < 1
   )
 
   n <- nrow(data)
+  if (n < 3) {
+    stop("Data must contain at least 3 observations.")
+  }
+
   indices <- sample(seq_len(n))
 
-  train_idx <- indices[seq_len(floor(n * train_size))]
+  n_teacher <- floor(n * teacher_size)
+  n_surr <- floor(n * surr_size)
 
-  test_idx <- indices[
+  teacher_idx <- indices[seq_len(n_teacher)]
+
+  surr_idx <- indices[
     seq.int(
-      from = length(train_idx) + 1,
-      length.out = floor(n * test_size)
+      from = n_teacher + 1,
+      length.out = n_surr
     )
   ]
 
-  valid_idx <- setdiff(indices, c(train_idx, test_idx))
+  reference_idx <- indices[
+    seq.int(
+      from = n_teacher + n_surr + 1,
+      length.out = n - n_teacher - n_surr
+    )
+  ]
 
   list(
-    train = data[train_idx, , drop = FALSE],
-    test = data[test_idx, , drop = FALSE],
-    valid = data[valid_idx, , drop = FALSE]
+    teacher_train = data[teacher_idx, , drop = FALSE],
+    surr_train = data[surr_idx, , drop = FALSE],
+    reference = data[reference_idx, , drop = FALSE],
+    indices = list(
+      teacher = teacher_idx,
+      surr = surr_idx,
+      reference = reference_idx
+    )
   )
 }
 
 
-create_surr_train <- function(test, target, teacher_pred_test) {
+update_surr_train <- function(test, target, teacher_pred_test) {
   surr_train <- test %>%
     select(-target) %>%
     mutate(teacher_pred = teacher_pred_test)
@@ -103,7 +203,7 @@ fit_and_pred_xgb <- function(
   teacher_target,
   teacher_train,
   teacher_test,
-  valid,
+  reference,
   params = XGB_PARAMS,
   nrounds = 500,
   early_stopping_rounds = 30
@@ -116,10 +216,10 @@ fit_and_pred_xgb <- function(
   }
   train_data <- prepare_data(teacher_train)
   test_data <- prepare_data(teacher_test)
-  valid_data <- prepare_data(valid)
+  reference_data <- prepare_data(reference)
 
   dtrain <- xgb.DMatrix(data = train_data$x, label = train_data$y)
-  dvalid <- xgb.DMatrix(data = valid_data$x, label = valid_data$y)
+  dreference <- xgb.DMatrix(data = reference_data$x, label = reference_data$y)
   dtest <- xgb.DMatrix(data = test_data$x, label = test_data$y)
 
   model <- xgb.train(
@@ -134,7 +234,7 @@ fit_and_pred_xgb <- function(
   #   stop("Teacher model did not converge")
   # }
   pred_test <- predict(model, dtest)
-  pred_valid <- predict(model, dvalid)
+  pred_reference <- predict(model, dreference)
 
   # print(calc_metrics(pred_test, test_data$y))
 
@@ -142,7 +242,7 @@ fit_and_pred_xgb <- function(
     list(
       model = model,
       pred_test = pred_test,
-      pred_valid = pred_valid
+      pred_reference = pred_reference
     )
   )
 }
@@ -151,13 +251,13 @@ fit_and_pred_xgb <- function(
 fit_and_pred_mars <- function(
   target_surr,
   surr_train,
-  target_valid,
-  valid
+  target_reference,
+  reference
 ) {
-  predictors <- setdiff(names(surr_train), target_surr)
+  surr_predictors <- setdiff(names(surr_train), target_surr)
 
   formula <- reformulate(
-    termlabels = predictors,
+    termlabels = surr_predictors,
     response = target_surr
   )
 
@@ -170,20 +270,24 @@ fit_and_pred_mars <- function(
   # if (!isTRUE(model$converged)) {     этот пример для gml а надо для mars
   #   stop("Surrogate model did not converge")
   # }
-  valid_x <- valid %>%
-    select(all_of(predictors))
 
-  pred_valid <- predict(
+  reference_predictors <- setdiff(names(reference), target_reference)
+  reference_x <- reference %>%
+    select(all_of(reference_predictors))
+
+  pred_reference <- predict(
     model,
-    newdata = valid_x
+    newdata = reference_x
   )
 
   list(
     model = model,
-    pred_valid = pred_valid
+    pred_reference = pred_reference
   )
 }
 
+
+i <- 1
 
 failed_simulations <- tibble(
   simulation = integer(),
@@ -197,47 +301,106 @@ dgm1_estimands <- tibble(
   r2 = double()
 )
 
-i <- 1
-data <- read_csv("data/ozone_kang2026.csv")
+
+# Generate one dataset
+dat <- generate_data(
+  n = N_OBS,
+  p = P,
+  n_interactions = N_INTERACTIONS,
+  rho = RHO,
+  snr = SNR
+)
+# Check dimensions
+dim(dat$X)
+
+# Check response
+length(dat$y)
+
+# Check theoretical and empirical variance
+var(dat$m)
+
+# Check noise variance
+var(dat$epsilon)
+
+# Check SNR
+var(dat$m) / var(dat$epsilon)
+
+dat_all <- data.frame(
+  dat$X,
+  Y = dat$y,
+  m = dat$m,
+  epsilon = dat$epsilon
+)
+
+teacher_target <- "Y"
+
+splits <- split_data(dat_all)
+nrow(splits$teacher_train)
+nrow(splits$surr_train)
+nrow(splits$reference)
+all_indices <- c(
+  splits$indices$teacher,
+  splits$indices$surr,
+  splits$indices$reference
+)
+
+length(unique(all_indices)) == N_OBS
+
+# Check that all observations are included
+setequal(all_indices, seq_len(N_OBS))
+
+# Check that subsets do not overlap
+length(intersect(
+  splits$indices$teacher,
+  splits$indices$surr
+)) == 0
+
+length(intersect(
+  splits$indices$teacher,
+  splits$indices$reference
+)) == 0
+
+length(intersect(
+  splits$indices$surr,
+  splits$indices$reference
+)) == 0
+
 while (i <= N_SIM) {
-  # print(paste("Simulation number:", i))
-  if (i %% 200 == 0) {
+  if (i %% 100 == 0) {
     print(paste("Simulation number:", i))
   }
   result <- tryCatch(
     {
       # 1. Load data ------------------------------------------------------------
 
-      # glimpse(data)
-      # sum(is.na(data))
-
-      teacher_target <- "Y_ozone"
+      # glimpse(dat_all)
+      # sum(is.na(dat_all))
 
       # 2. Split data -----------------------------------------------------------
 
       split_results <- split_data(
-        data,
-        train_size = TRAIN_SIZE,
-        test_size = TEST_SIZE
+        dat_all,
+        teacher_size = TEACHER_SIZE,
+        surr_size = SURR_SIZE
       )
 
-      teacher_train <- split_results$train
-      teacher_test <- split_results$test
-      valid <- split_results$valid
+      teacher_train <- split_results$teacher_train
+      surr_train <- split_results$surr_train
+      reference <- split_results$reference
 
       # 3. Train teacher --------------------------------------------------
 
       teacher_results <- fit_and_pred_xgb(
         teacher_target = teacher_target,
         teacher_train = teacher_train,
-        teacher_test = teacher_test,
-        valid = valid,
+        teacher_test = surr_train,
+        reference = reference,
         params = XGB_PARAMS
       )
 
       teacher_model <- teacher_results$model
       teacher_pred_test <- teacher_results$pred_test
-      teacher_pred_valid <- teacher_results$pred_valid
+      teacher_pred_reference <- teacher_results$pred_reference
 
       # Performance
       # RMSE: 4.077
@@ -246,8 +409,8 @@ while (i <= N_SIM) {
 
       # 4. Prepare surrogate training data --------------------------------------
 
-      surr_train <- create_surr_train(
-        teacher_test,
+      surr_train <- update_surr_train(
+        surr_train,
         teacher_target,
         teacher_pred_test
       )
@@ -257,16 +420,19 @@ while (i <= N_SIM) {
       surr_results <- fit_and_pred_mars(
         target_surr = "teacher_pred",
         surr_train = surr_train,
-        target_valid = teacher_target,
-        valid = valid
+        target_reference = teacher_target,
+        reference = reference
       )
 
       surr_model <- surr_results$model
-      surr_pred_valid <- surr_results$pred_valid
+      surr_pred_reference <- surr_results$pred_reference
 
       # 6. Evaluate fidelity ----------------------------------
 
-      fidelity_results <- calc_metrics(surr_pred_valid, teacher_pred_valid)
+      fidelity_results <- calc_metrics(
+        surr_pred_reference,
+        teacher_pred_reference
+      )
       # print("Fidelity results: ")
       # print(fidelity_results)
       if (any(!is.finite(unlist(fidelity_results)))) {
