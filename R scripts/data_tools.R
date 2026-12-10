@@ -81,29 +81,6 @@ generate_data <- function(
 }
 
 
-dat <- generate_data(
-  n = 5000,
-  p = 20,
-  n_interactions = 1,
-  rho = 0.15,
-  snr = 5
-)
-# Check dimensions
-dim(dat$X)
-
-# Check response
-length(dat$y)
-
-# Check theoretical and empirical variance
-var(dat$m)
-
-# Check noise variance
-var(dat$epsilon)
-
-# Check SNR
-var(dat$m) / var(dat$epsilon)
-
-
 split_data <- function(data, teacher_size = 0.4, surr_size = 0.4) {
   stopifnot(
     is.data.frame(data),
