@@ -18,13 +18,60 @@ source("R scripts/models_tools.R")
 source("R scripts/metrics_tools.R")
 
 
-# Simulation --------------------------------------------------------------
+metric_names <- c(
+  "fidelity_rmse",
+  "fidelity_mae",
+  "fidelity_r2",
+  "teacher_rmse",
+  "teacher_mae",
+  "teacher_r2",
+  "surrogate_rmse",
+  "surrogate_mae",
+  "surrogate_r2",
+  "teacher_true_rmse",
+  "teacher_true_mae",
+  "teacher_true_r2",
+  "surrogate_true_rmse",
+  "surrogate_true_mae",
+  "surrogate_true_r2"
+)
 
+make_failed_result <- function(
+  scenario,
+  simulation,
+  random_seed,
+  stage,
+  error_message
+) {
+  empty_metrics <- as_tibble(
+    setNames(
+      as.list(rep(NA_real_, length(metric_names))),
+      metric_names
+    )
+  )
+
+  bind_cols(
+    tibble(
+      scenario_id = as.integer(scenario$scenario_id),
+      simulation = as.integer(simulation),
+      random_seed = as.integer(random_seed)
+    ),
+    empty_metrics,
+    tibble(
+      status = "error",
+      error = paste(stage, error_message, sep = ": ")
+    )
+  )
+}
+
+
+# Scenarios ---------------------------------------------------------------
 # Total 42 scenarios
+
 scenarios <- expand_grid(
   n_interactions = c(0, 1, 2),
   rho = c(0, 0.05, 0.15, 0.30),
-  xgb_max_depth = c(1, 2, 4),
+  xgb_max_depth = c(1, 2, 3),
   mars_degree = c(1, 2)
 ) %>%
   filter(
@@ -39,6 +86,8 @@ scenarios <- expand_grid(
     everything()
   )
 
+
+# Simulation --------------------------------------------------------------
 
 results_list <- list()
 result_index <- 1L
@@ -75,114 +124,259 @@ for (i in seq_len(N_SIM)) {
   ## 1. n_interaction (0,1,2)
   ## 2. rho (0, 0.05, 0.15, 0.3)
   for (d in seq_len(nrow(dgm_scenarios))) {
-    dgm <- dgm_scenarios[d, ]
+    dgm_result <- tryCatch(
+      {
+        dgm <- dgm_scenarios[d, ]
 
-    dat <- generate_data(
-      base = base,
-      n_interactions = dgm$n_interactions,
-      rho = dgm$rho,
-      snr = SNR
+        dat <- generate_data(
+          base = base,
+          n_interactions = dgm$n_interactions,
+          rho = dgm$rho,
+          snr = SNR
+        )
+
+        dat_all <- data.frame(
+          dat$X,
+          Y = dat$Y
+        )
+
+        original_target <- "Y"
+
+        true_model_reference <- dat$m[
+          split_indices$reference_idx
+        ]
+
+        teacher_train <- dat_all[
+          split_indices$teacher_idx,
+          ,
+          drop = FALSE
+        ]
+
+        surr_train <- dat_all[
+          split_indices$surr_idx,
+          ,
+          drop = FALSE
+        ]
+
+        reference <- dat_all[
+          split_indices$reference_idx,
+          ,
+          drop = FALSE
+        ]
+
+        list(
+          success = TRUE,
+          dgm = dgm,
+          original_target = original_target,
+          true_model_reference = true_model_reference,
+          teacher_train = teacher_train,
+          surr_train = surr_train,
+          reference = reference
+        )
+      },
+      error = function(e) {
+        list(
+          success = FALSE,
+          error = conditionMessage(e)
+        )
+      }
     )
 
-    dat_all <- data.frame(
-      dat$X,
-      Y = dat$Y
-    )
+    if (!dgm_result$success) {
+      failed_scenarios <- scenarios %>%
+        filter(
+          n_interactions == dgm$n_interactions,
+          rho == dgm$rho
+        )
 
-    original_target <- "Y"
+      for (k in seq_len(nrow(failed_scenarios))) {
+        results_list[[result_index]] <-
+          make_failed_result(
+            scenario = failed_scenarios[k, ],
+            simulation = i,
+            random_seed = current_random_state,
+            stage = "DGM",
+            error_message = dgm_result$error
+          )
+        result_index <- result_index + 1L
+      }
 
-    true_model_reference <- dat$m[
-      split_indices$reference_idx
-    ]
+      next
+    }
 
-    teacher_train <- dat_all[
-      split_indices$teacher_idx,
-      ,
-      drop = FALSE
-    ]
-
-    surr_train <- dat_all[
-      split_indices$surr_idx,
-      ,
-      drop = FALSE
-    ]
-
-    reference <- dat_all[
-      split_indices$reference_idx,
-      ,
-      drop = FALSE
-    ]
+    # When DGM is okay
+    dgm <- dgm_result$dgm
+    original_target <- dgm_result$original_target
+    true_model_reference <- dgm_result$true_model_reference
+    teacher_train <- dgm_result$teacher_train
+    surr_train <- dgm_result$surr_train
+    reference <- dgm_result$reference
 
     ## Loop over XGBoost depths (3 times)
     ## xgb_max_depth (1, 2, 4)
     for (depth in sort(unique(scenarios$xgb_max_depth))) {
-      params_i <- XGB_PARAMS
-      params_i$max_depth <- depth
-      params_i$seed <- current_random_state # случайность XGBoost привязана к номеру симуляции
+      teacher_result <- tryCatch(
+        {
+          params_i <- XGB_PARAMS
+          params_i$max_depth <- depth
+          params_i$seed <- current_random_state # случайность XGBoost привязана к номеру симуляции
 
-      teacher_results <- fit_and_pred_xgb(
-        target = original_target,
-        teacher_train = teacher_train,
-        surr_train = surr_train,
-        reference = reference,
-        params = params_i
+          teacher_results <- fit_and_pred_xgb(
+            target = original_target,
+            teacher_train = teacher_train,
+            surr_train = surr_train,
+            reference = reference,
+            params = params_i
+          )
+
+          teacher_pred_test <- teacher_results$pred_test
+          teacher_pred_reference <- teacher_results$pred_reference
+
+          teacher_perfm_results <- calc_metrics(
+            teacher_pred_reference,
+            reference$Y
+          )
+
+          teacher_true_perfm_results <- calc_metrics(
+            teacher_pred_reference,
+            true_model_reference
+          )
+
+          list(
+            success = TRUE,
+            teacher_pred_test = teacher_pred_test,
+            teacher_pred_reference = teacher_pred_reference,
+            teacher_perfm_results = teacher_perfm_results,
+            teacher_true_perfm_results = teacher_true_perfm_results
+          )
+        },
+        error = function(e) {
+          list(
+            success = FALSE,
+            error = conditionMessage(e)
+          )
+        }
       )
 
-      teacher_pred_test <- teacher_results$pred_test
-      teacher_pred_reference <- teacher_results$pred_reference
+      if (!teacher_result$success) {
+        failed_scenarios <- scenarios %>%
+          filter(
+            n_interactions == dgm$n_interactions,
+            rho == dgm$rho,
+            xgb_max_depth == depth
+          )
 
-      teacher_perfm_results <- calc_metrics(
-        teacher_pred_reference,
-        reference$Y
-      )
+        for (k in seq_len(nrow(failed_scenarios))) {
+          results_list[[result_index]] <-
+            make_failed_result(
+              scenario = failed_scenarios[k, ],
+              simulation = i,
+              random_seed = current_random_state,
+              stage = "XGBoost",
+              error_message = teacher_result$error
+            )
+          result_index <- result_index + 1L
+        }
 
-      teacher_true_perfm_results <- calc_metrics(
-        teacher_pred_reference,
-        true_model_reference
-      )
+        next
+      }
+
+      # When Teacher model is okay
+      teacher_pred_test <- teacher_result$teacher_pred_test
+      teacher_pred_reference <- teacher_result$teacher_pred_reference
+      teacher_perfm_results <- teacher_result$teacher_perfm_results
+      teacher_true_perfm_results <- teacher_result$teacher_true_perfm_results
 
       ## Loop over MARS degrees (2 times)
       ## degree (1, 2)
       for (degree in sort(unique(scenarios$mars_degree))) {
-        scenario <- scenarios %>%
-          filter(
-            n_interactions == dgm$n_interactions,
-            rho == dgm$rho,
-            xgb_max_depth == depth,
-            mars_degree == degree
-          )
+        surrogate_result <- tryCatch(
+          {
+            scenario <- scenarios %>%
+              filter(
+                n_interactions == dgm$n_interactions,
+                rho == dgm$rho,
+                xgb_max_depth == depth,
+                mars_degree == degree
+              )
 
-        surr_train_i <- update_surr_train(
-          surr_train,
-          original_target,
-          teacher_pred_test
+            surr_train_i <- update_surr_train(
+              surr_train,
+              original_target,
+              teacher_pred_test
+            )
+
+            surr_results <- fit_and_pred_mars(
+              target = "teacher_pred",
+              surr_train = surr_train_i,
+              reference_target = original_target,
+              reference = reference,
+              degree = degree,
+              nprune = NULL
+            )
+
+            surr_pred_reference <- surr_results$pred_reference
+
+            surr_perfm_results <- calc_metrics(
+              surr_pred_reference,
+              reference$Y
+            )
+
+            surr_true_perfm_results <- calc_metrics(
+              surr_pred_reference,
+              true_model_reference
+            )
+
+            fidelity_results <- calc_metrics(
+              surr_pred_reference,
+              teacher_pred_reference
+            )
+
+            list(
+              success = TRUE,
+              scenario = scenario,
+              surr_perfm_results = surr_perfm_results,
+              surr_true_perfm_results = surr_true_perfm_results,
+              fidelity_results = fidelity_results
+            )
+          },
+          error = function(e) {
+            list(
+              success = FALSE,
+              error = conditionMessage(e)
+            )
+          }
         )
 
-        surr_results <- fit_and_pred_mars(
-          target = "teacher_pred",
-          surr_train = surr_train_i,
-          reference_target = original_target,
-          reference = reference,
-          degree = degree,
-          nprune = NULL
-        )
+        if (!surrogate_result$success) {
+          failed_scenarios <- scenarios %>%
+            filter(
+              n_interactions == dgm$n_interactions,
+              rho == dgm$rho,
+              xgb_max_depth == depth,
+              degree == degree
+            )
 
-        surr_pred_reference <- surr_results$pred_reference
+          for (k in seq_len(nrow(failed_scenarios))) {
+            results_list[[result_index]] <-
+              make_failed_result(
+                scenario = failed_scenarios[k, ],
+                simulation = i,
+                random_seed = current_random_state,
+                stage = "MARS",
+                error_message = surrogate_result$error
+              )
+            result_index <- result_index + 1L
+          }
 
-        surr_perfm_results <- calc_metrics(
-          surr_pred_reference,
-          reference$Y
-        )
+          next
+        }
 
-        surr_true_perfm_results <- calc_metrics(
-          surr_pred_reference,
-          true_model_reference
-        )
-
-        fidelity_results <- calc_metrics(
-          surr_pred_reference,
-          teacher_pred_reference
-        )
+        # When Surrogate model is okay
+        scenario <- surrogate_result$scenario
+        surr_perfm_results <- surrogate_result$surr_perfm_results
+        surr_true_perfm_results <- surrogate_result$surr_true_perfm_results
+        fidelity_results <- surrogate_result$fidelity_results
 
         ## Store one result for one scenario
 
