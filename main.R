@@ -71,7 +71,7 @@ make_failed_result <- function(
 scenarios <- expand_grid(
   n_interactions = c(0, 1, 2),
   rho = c(0, 0.05, 0.15, 0.30),
-  xgb_max_depth = c(1, 2, 3),
+  xgb_max_depth = c(1, 2, 4),
   mars_degree = c(1, 2)
 ) %>%
   filter(
@@ -425,3 +425,93 @@ for (i in seq_len(N_SIM)) {
     N_SIM
   )
 }
+
+
+# Analisys of results -----------------------------------------------------
+
+results <- bind_rows(results_list)
+
+results_long <- results %>%
+  filter(status == "success") %>%
+  pivot_longer(
+    cols = all_of(metric_names),
+    names_to = "metric",
+    values_to = "value"
+  )
+
+
+mc_summary <- results_long %>%
+  group_by(scenario_id, metric) %>%
+  summarise(
+    n_success = n(),
+
+    mean = mean(value),
+    sd = sd(value),
+
+    mcse = sd / sqrt(n_success),
+
+    .groups = "drop"
+  )
+
+mc_summary <- mc_summary %>%
+  mutate(
+    mc_lower = mean - qt(0.975, df = n_success - 1) * mcse,
+    mc_upper = mean + qt(0.975, df = n_success - 1) * mcse
+  )
+
+
+failure_summary <- results %>%
+  group_by(scenario_id) %>%
+  summarise(
+    n_attempted = n(),
+    n_success = sum(status == "success"),
+    n_failed = sum(status == "error"),
+    failure_rate = n_failed / n_attempted,
+    .groups = "drop"
+  )
+
+
+paired_results <- results %>%
+  left_join(
+    scenarios,
+    by = "scenario_id"
+  ) %>%
+  filter(status == "success") %>%
+  select(
+    simulation,
+    n_interactions,
+    rho,
+    xgb_max_depth,
+    mars_degree,
+    fidelity_rmse
+  ) %>%
+  pivot_wider(
+    names_from = mars_degree,
+    values_from = fidelity_rmse,
+    names_prefix = "degree_"
+  ) %>%
+  filter(
+    !is.na(degree_1),
+    !is.na(degree_2)
+  ) %>%
+  mutate(
+    difference = degree_2 - degree_1
+  )
+
+paired_summary <- paired_results %>%
+  group_by(
+    n_interactions,
+    rho,
+    xgb_max_depth
+  ) %>%
+  summarise(
+    n_pairs = n(),
+
+    mean_difference = mean(difference),
+
+    sd_difference = sd(difference),
+
+    mcse_difference = sd_difference / sqrt(n_pairs),
+
+    .groups = "drop"
+  )
