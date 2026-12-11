@@ -1,12 +1,10 @@
 # Global variables --------------------------------------------------------
 
 RANDOM_SEED <- 42
-N_SIM <- 1
+N_SIM <- 2
 
 N_OBS <- 5000
 P <- 20
-N_INTERACTIONS <- 1
-RHO <- 0.15
 SNR <- 5
 
 TEACHER_SIZE <- 0.4

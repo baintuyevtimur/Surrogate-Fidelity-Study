@@ -20,12 +20,7 @@ source("R scripts/metrics_tools.R")
 
 # Simulation --------------------------------------------------------------
 
-simulations <- tibble(
-  simulation = integer(),
-  random_state = integer(),
-  error = character()
-)
-
+# Total 42 scenarios
 scenarios <- expand_grid(
   n_interactions = c(0, 1, 2),
   rho = c(0, 0.05, 0.15, 0.30),
@@ -44,87 +39,85 @@ scenarios <- expand_grid(
     everything()
   )
 
-results <- tibble(
-  scenario_id = integer(),
-  simulation = integer(),
-  random_seed = integer(),
 
-  fidelity_rmse = double(),
-  fidelity_mae = double(),
-  fidelity_r2 = double(),
+results_list <- list()
+result_index <- 1L
 
-  teacher_rmse = double(),
-  teacher_mae = double(),
-  teacher_r2 = double(),
 
-  surrogate_rmse = double(),
-  surrogate_mae = double(),
-  surrogate_r2 = double(),
+dgm_scenarios <- scenarios %>%
+  distinct(n_interactions, rho)
 
-  status = character(),
-  error = character()
-)
 
-dgm1_estimands <- tibble(
-  # surrogate performance relatively teacher = fidelity
-  simulation = integer(),
-  rmse = double(),
-  mae = double(),
-  r2 = double()
-)
-
-dgm1_other_estimands <- tibble(
-  # teacher and surrogate performance relatively generated data
-  simulation = integer(),
-  teacher_rmse = double(),
-  teacher_mae = double(),
-  teacher_r2 = double(),
-  surr_rmse = double(),
-  surr_mae = double(),
-  surr_r2 = double()
-)
-
-i <- 1
 current_random_state <- RANDOM_SEED
 
-while (i <= N_SIM) {
+
+for (i in seq_len(N_SIM)) {
+  current_random_state <- RANDOM_SEED + i - 1L
+
   set.seed(current_random_state)
 
-  if (i %% 100 == 0) {
-    print(paste("Simulation number:", i))
-  }
+  ## Generate base data
 
-  result <- tryCatch(
-    {
-      ## 1. Generate data ----------------------------------------------------------
+  base <- generate_base_randomness(
+    n = N_OBS,
+    p = P
+  )
 
-      dat <- generate_data(
-        n = N_OBS,
-        p = P,
-        n_interactions = N_INTERACTIONS,
-        rho = RHO,
-        snr = SNR
-      )
-      dat_all <- data.frame(
-        dat$X,
-        Y = dat$y
-      )
-      original_target <- "Y"
+  ## Generate common split indices
 
-      ## 2. Split data ---------------------------------------------------------
+  split_indices <- make_split_indices(
+    n = N_OBS,
+    teacher_size = TEACHER_SIZE,
+    surr_size = SURR_SIZE
+  )
 
-      split_results <- split_data(
-        dat_all,
-        teacher_size = TEACHER_SIZE,
-        surr_size = SURR_SIZE
-      )
+  ## Loop over DGM scenarios (7 times)
+  ## 1. n_interaction (0,1,2)
+  ## 2. rho (0, 0.05, 0.15, 0.3)
+  for (d in seq_len(nrow(dgm_scenarios))) {
+    dgm <- dgm_scenarios[d, ]
 
-      teacher_train <- split_results$teacher_train
-      surr_train <- split_results$surr_train
-      reference <- split_results$reference
+    dat <- generate_data(
+      base = base,
+      n_interactions = dgm$n_interactions,
+      rho = dgm$rho,
+      snr = SNR
+    )
 
-      ## 3. Train teacher ------------------------------------------------
+    dat_all <- data.frame(
+      dat$X,
+      Y = dat$Y
+    )
+
+    original_target <- "Y"
+
+    true_model_reference <- dat$m[
+      split_indices$reference_idx
+    ]
+
+    teacher_train <- dat_all[
+      split_indices$teacher_idx,
+      ,
+      drop = FALSE
+    ]
+
+    surr_train <- dat_all[
+      split_indices$surr_idx,
+      ,
+      drop = FALSE
+    ]
+
+    reference <- dat_all[
+      split_indices$reference_idx,
+      ,
+      drop = FALSE
+    ]
+
+    ## Loop over XGBoost depths (3 times)
+    ## xgb_max_depth (1, 2, 4)
+    for (depth in sort(unique(scenarios$xgb_max_depth))) {
       params_i <- XGB_PARAMS
+      params_i$max_depth <- depth
       params_i$seed <- current_random_state # случайность XGBoost привязана к номеру симуляции
 
       teacher_results <- fit_and_pred_xgb(
@@ -135,7 +128,6 @@ while (i <= N_SIM) {
         params = params_i
       )
 
-      teacher_model <- teacher_results$model
       teacher_pred_test <- teacher_results$pred_test
       teacher_pred_reference <- teacher_results$pred_reference
 
@@ -144,92 +136,98 @@ while (i <= N_SIM) {
         reference$Y
       )
 
-      ## 4. Prepare surrogate training data ------------------------------------
-
-      surr_train <- update_surr_train(
-        surr_train,
-        original_target,
-        teacher_pred_test
+      teacher_true_perfm_results <- calc_metrics(
+        teacher_pred_reference,
+        true_model_reference
       )
 
-      ## 5. Train surrogate ---------------------------------
+      ## Loop over MARS degrees (2 times)
+      ## degree (1, 2)
+      for (degree in sort(unique(scenarios$mars_degree))) {
+        scenario <- scenarios %>%
+          filter(
+            n_interactions == dgm$n_interactions,
+            rho == dgm$rho,
+            xgb_max_depth == depth,
+            mars_degree == degree
+          )
 
-      surr_results <- fit_and_pred_mars(
-        target = "teacher_pred",
-        surr_train = surr_train,
-        reference_target = original_target,
-        reference = reference,
-        degree = 1,
-        nprune = NULL
-      )
-
-      surr_model <- surr_results$model
-      surr_pred_reference <- surr_results$pred_reference
-
-      surr_perfm_results <- calc_metrics(
-        surr_pred_reference,
-        reference$Y
-      )
-      ## 6. Evaluate fidelity --------------------------------
-
-      fidelity_results <- calc_metrics(
-        surr_pred_reference,
-        teacher_pred_reference
-      )
-
-      if (any(!is.finite(unlist(fidelity_results)))) {
-        stop("Non-finite metric values")
-      }
-
-      ## 7. Return results --------------------------------
-      list(
-        fidelity_results = fidelity_results,
-        teacher_perfm_results = teacher_perfm_results,
-        surr_perfm_results = surr_perfm_results
-      )
-    },
-    error = function(e) {
-      simulations <<- simulations %>%
-        add_row(
-          simulation = i,
-          random_state = current_random_state,
-          error = conditionMessage(e)
+        surr_train_i <- update_surr_train(
+          surr_train,
+          original_target,
+          teacher_pred_test
         )
 
-      NULL
+        surr_results <- fit_and_pred_mars(
+          target = "teacher_pred",
+          surr_train = surr_train_i,
+          reference_target = original_target,
+          reference = reference,
+          degree = degree,
+          nprune = NULL
+        )
+
+        surr_pred_reference <- surr_results$pred_reference
+
+        surr_perfm_results <- calc_metrics(
+          surr_pred_reference,
+          reference$Y
+        )
+
+        surr_true_perfm_results <- calc_metrics(
+          surr_pred_reference,
+          true_model_reference
+        )
+
+        fidelity_results <- calc_metrics(
+          surr_pred_reference,
+          teacher_pred_reference
+        )
+
+        ## Store one result for one scenario
+
+        results_list[[result_index]] <- tibble(
+          scenario_id = scenario$scenario_id,
+          simulation = i,
+          random_seed = current_random_state,
+
+          fidelity_rmse = fidelity_results$rmse,
+          fidelity_mae = fidelity_results$mae,
+          fidelity_r2 = fidelity_results$r2,
+
+          teacher_rmse = teacher_perfm_results$rmse,
+          teacher_mae = teacher_perfm_results$mae,
+          teacher_r2 = teacher_perfm_results$r2,
+
+          surrogate_rmse = surr_perfm_results$rmse,
+          surrogate_mae = surr_perfm_results$mae,
+          surrogate_r2 = surr_perfm_results$r2,
+
+          teacher_true_rmse = teacher_true_perfm_results$rmse,
+          teacher_true_mae = teacher_true_perfm_results$mae,
+          teacher_true_r2 = teacher_true_perfm_results$r2,
+
+          surrogate_true_rmse = surr_true_perfm_results$rmse,
+          surrogate_true_mae = surr_true_perfm_results$mae,
+          surrogate_true_r2 = surr_true_perfm_results$r2,
+
+          status = "success",
+          error = NA_character_
+        )
+
+        result_index <- result_index + 1L
+      }
     }
-  )
-
-  if (is.null(result)) {
-    # Error has already been recorded in tryCatch
-  } else {
-    dgm1_estimands <- dgm1_estimands %>%
-      add_row(
-        simulation = i,
-        rmse = result$fidelity_results$rmse,
-        mae = result$fidelity_results$mae,
-        r2 = result$fidelity_results$r2
-      )
-
-    dgm1_other_estimands <- dgm1_other_estimands %>%
-      add_row(
-        simulation = i,
-        teacher_rmse = result$teacher_perfm_results$rmse,
-        teacher_mae = result$teacher_perfm_results$mae,
-        teacher_r2 = result$teacher_perfm_results$r2,
-        surr_rmse = result$surr_perfm_results$rmse,
-        surr_mae = result$surr_perfm_results$mae,
-        surr_r2 = result$surr_perfm_results$r2
-      )
-
-    simulations <- simulations %>%
-      add_row(
-        simulation = i,
-        random_state = current_random_state,
-        error = "success"
-      )
   }
 
-  i <- i + 1
-  current_random_state <- current_random_state + 1
+  if (i %% 100 == 0) {
+    print(paste("Simulation number:", i))
+  }
+
+  message(
+    "Completed simulation: ",
+    i,
+    "/",
+    N_SIM
+  )
 }
