@@ -31,59 +31,59 @@ Research design and methodological preparation.
 - Sample size = 5,000 observations.
 - 20 predictors: 4 predictors contribute to the true regression function, while 16 predictors are non-informative. All predictors are mutually independent and follow the same uniform distribution on $(-1,1)$.
 - Sample split sizes for teacher training / surrogate training / independent reference sample: 40% / 40% / 20%.
-- Main-effect functions: for $X_j \sim U(-1,1)$, each function has two properties: $E[q_j(X_j)] = 0$ and $\operatorname{Var}(q_j(X_j)) = 1$. Thus, all four main effects have the same variance but different functional forms:
+- Main-effect functions: for $X_j \sim U(-1,1)$, each function has two properties: $E[q_j(X_j)] = 0$ and $Var(q_j(X_j)) = 1$. Thus, all four main effects have the same variance but different functional forms:
 
   - sinusoidal form (smooth nonlinearity) — 
-  $$
-    q_1(x)=\sqrt{2}\sin(\pi x)
-    $$
-    .
+$$
+q_1(x)=\sqrt{2}\sin(\pi x)
+$$
+
 
   - quadratic form (curvature) — 
-  $$
-    q_2(x)=\frac{\sqrt{45}}{2}\left(x^2-\frac{1}{3}\right)
-    $$
-    .
+$$
+q_2(x)=\frac{\sqrt{45}}{2}\left(x^2-\frac{1}{3}\right)
+$$
+
 
   - linear form (linearity) — 
-  $$
-    q_3(x)=\sqrt{3}x
-    $$
-    .
+$$
+q_3(x)=\sqrt{3}x
+$$
+
 
   - cosine form (a different type of nonlinearity) — 
-  $$
-    q_4(x)=\sqrt{2}\cos(\pi x)
-    $$
-    .
+$$
+q_4(x)=\sqrt{2}\cos(\pi x)
+$$
+
 
 - Overall additive component:
 
-  $$
-  m_A(X)=q_1(X_1)+q_2(X_2)+q_3(X_3)+q_4(X_4)
-  $$
+$$
+m_A(X)=q_1(X_1)+q_2(X_2)+q_3(X_3)+q_4(X_4)
+$$
 
 - Interaction functions:
 
-  $$
-  h_{12}(X_1,X_2)=q_1(X_1)q_2(X_2)
-  $$
+$$
+h_{12}(X_1,X_2)=q_1(X_1)q_2(X_2)
+$$
 
-  $$
-  h_{34}(X_3,X_4)=q_3(X_3)q_4(X_4)
-  $$
+$$
+h_{34}(X_3,X_4)=q_3(X_3)q_4(X_4)
+$$
 
 - True regression function with one interaction:
 
-  $$
-  m_{1,\rho}(X)=m_A(X)+\gamma_1(\rho)h_{12}(X_1,X_2)
-  $$
+$$
+m_{1,\rho}(X)=m_A(X)+\gamma_1(\rho)h_{12}(X_1,X_2)
+$$
 
 - True regression function with two interactions:
 
-  $$
-  m_{2,\rho}(X)=m_A(X)+\gamma_2(\rho)h_{12}(X_1,X_2)+\gamma_2(\rho)h_{34}(X_3,X_4)
-  $$
+$$
+m_{2,\rho}(X)=m_A(X)+\gamma_2(\rho)h_{12}(X_1,X_2)+\gamma_2(\rho)h_{34}(X_3,X_4)
+$$
 
 - The signal-to-noise ratio (SNR) is kept constant at 5.
 
