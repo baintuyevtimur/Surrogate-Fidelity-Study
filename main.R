@@ -1,5 +1,9 @@
 # MAIN --------------------------------------------------------------------
 
+# todo
+# 1. Charts
+# 2. Report
+
 # Libraries and external scripts ------------------------------------------
 
 # install.packages("xgboost")
@@ -22,6 +26,9 @@ metric_names <- c(
   "fidelity_rmse",
   "fidelity_mae",
   "fidelity_r2",
+  "complexity_n_basis_functions",
+  "complexity_n_interaction_basis_functions",
+  "complexity_n_main_effect_basis_functions",
   "teacher_rmse",
   "teacher_mae",
   "teacher_r2",
@@ -315,6 +322,9 @@ for (i in seq_len(N_SIM)) {
               nprune = NULL
             )
 
+            surr_model <- surr_results$model
+            surr_complexity <- calc_mars_complexity(surr_model)
+
             surr_pred_reference <- surr_results$pred_reference
 
             surr_perfm_results <- calc_metrics(
@@ -335,6 +345,7 @@ for (i in seq_len(N_SIM)) {
             list(
               success = TRUE,
               scenario = scenario,
+              surr_complexity = surr_complexity,
               surr_perfm_results = surr_perfm_results,
               surr_true_perfm_results = surr_true_perfm_results,
               fidelity_results = fidelity_results
@@ -374,6 +385,7 @@ for (i in seq_len(N_SIM)) {
 
         # When Surrogate model is okay
         scenario <- surrogate_result$scenario
+        surr_complexity <- surrogate_result$surr_complexity
         surr_perfm_results <- surrogate_result$surr_perfm_results
         surr_true_perfm_results <- surrogate_result$surr_true_perfm_results
         fidelity_results <- surrogate_result$fidelity_results
@@ -388,6 +400,10 @@ for (i in seq_len(N_SIM)) {
           fidelity_rmse = fidelity_results$rmse,
           fidelity_mae = fidelity_results$mae,
           fidelity_r2 = fidelity_results$r2,
+
+          complexity_n_basis_functions = surr_complexity$n_basis_functions,
+          complexity_n_interaction_basis_functions = surr_complexity$n_interaction_basis_functions,
+          complexity_n_main_effect_basis_functions = surr_complexity$n_main_effect_basis_functions,
 
           teacher_rmse = teacher_perfm_results$rmse,
           teacher_mae = teacher_perfm_results$mae,
@@ -426,8 +442,12 @@ for (i in seq_len(N_SIM)) {
   )
 }
 
+saveRDS(results_list, file = "my_results_list.rds")
+
 
 # Analisys of results -----------------------------------------------------
+
+results_list <- readRDS("my_results_list.rds")
 
 results <- bind_rows(results_list)
 
