@@ -34,24 +34,28 @@ Research design and methodological preparation.
 - Main-effect functions: for $X_j \sim U(-1,1)$, each function has two properties: $E[q_j(X_j)] = 0$ and $Var(q_j(X_j)) = 1$. Thus, all four main effects have the same variance but different functional forms:
 
   - sinusoidal form (smooth nonlinearity) — 
+
 $$
 q_1(x)=\sqrt{2}\sin(\pi x)
 $$
 
 
   - quadratic form (curvature) — 
+
 $$
 q_2(x)=\frac{\sqrt{45}}{2}\left(x^2-\frac{1}{3}\right)
 $$
 
 
   - linear form (linearity) — 
+
 $$
 q_3(x)=\sqrt{3}x
 $$
 
 
   - cosine form (a different type of nonlinearity) — 
+
 $$
 q_4(x)=\sqrt{2}\cos(\pi x)
 $$
