@@ -105,3 +105,32 @@ update_surr_train <- function(test, target, teacher_pred_test) {
     select(-all_of(target)) %>%
     mutate(teacher_pred = teacher_pred_test)
 }
+
+
+make_failed_result <- function(
+  scenario,
+  simulation,
+  random_seed,
+  stage,
+  error_message
+) {
+  empty_metrics <- as_tibble(
+    setNames(
+      as.list(rep(NA_real_, length(metric_names))),
+      metric_names
+    )
+  )
+
+  bind_cols(
+    tibble(
+      scenario_id = as.integer(scenario$scenario_id),
+      simulation = as.integer(simulation),
+      random_seed = as.integer(random_seed)
+    ),
+    empty_metrics,
+    tibble(
+      status = "error",
+      error = paste(stage, error_message, sep = ": ")
+    )
+  )
+}
