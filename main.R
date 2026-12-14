@@ -106,7 +106,10 @@ dgm_scenarios <- scenarios %>%
 
 current_random_state <- RANDOM_SEED
 
-
+message(
+  "Simulation has started, total iterations: ",
+  N_SIM
+)
 for (i in seq_len(N_SIM)) {
   current_random_state <- RANDOM_SEED + i - 1L
 
