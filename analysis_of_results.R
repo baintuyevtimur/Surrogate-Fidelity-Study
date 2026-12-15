@@ -1,15 +1,16 @@
-# install.packages(c(
-#   "patchwork",
-#   "scales",
-#   "ggdist",
-#   "ggrepel"
-# ))
+# Analisys of results -----------------------------------------------------
+
+# Libraries and external scripts ------------------------------------------
+
+library(tidyverse)
+library(tibble)
 library(ggplot2)
 
 source("R scripts/global_variables.R")
 source("R scripts/plots_tools.R")
 
-# Analisys of results -----------------------------------------------------
+
+# Create summaries --------------------------------------------------------
 
 results_list <- readRDS("results/my_results_list.rds")
 
@@ -101,6 +102,88 @@ paired_summary <- paired_results %>%
   )
 
 
+# Final table -------------------------------------------------------------
+
+final_table <- mc_summary %>%
+  filter(
+    metric %in%
+      c(
+        "fidelity_rmse",
+        "complexity_n_basis_functions"
+      )
+  ) %>%
+  select(scenario_id, metric, mean, mcse, n_success) %>%
+  pivot_wider(
+    names_from = metric,
+    values_from = c(mean, mcse, n_success)
+  ) %>%
+  left_join(
+    scenarios %>%
+      distinct(
+        scenario_id,
+        xgb_max_depth,
+        n_interactions,
+        rho,
+        mars_degree
+      ),
+    by = "scenario_id"
+  ) %>%
+  mutate(
+    mars_method = factor(
+      mars_degree,
+      levels = c(1, 2),
+      labels = c("MARS-A", "MARS-I")
+    ),
+    fidelity_lower = mean_fidelity_rmse -
+      qt(0.975, df = n_success_fidelity_rmse - 1) *
+        mcse_fidelity_rmse,
+    fidelity_upper = mean_fidelity_rmse +
+      qt(0.975, df = n_success_fidelity_rmse - 1) *
+        mcse_fidelity_rmse,
+
+    complexity_lower = mean_complexity_n_basis_functions -
+      qt(0.975, df = n_success_complexity_n_basis_functions - 1) *
+        mcse_fidelity_rmse,
+    complexity_upper = mean_complexity_n_basis_functions +
+      qt(0.975, df = n_success_complexity_n_basis_functions - 1) *
+        mcse_complexity_n_basis_functions
+  )
+
+
+final_table <- final_table %>%
+  mutate(
+    `Fidelity RMSE` = sprintf(
+      "%.3f (%.3f, %.3f); MCSE = %.3f",
+      mean_fidelity_rmse,
+      fidelity_lower,
+      fidelity_upper,
+      mcse_fidelity_rmse
+    ),
+    `Model Complexity` = sprintf(
+      "%.1f (%.1f, %.1f); MCSE = %.3f",
+      mean_complexity_n_basis_functions,
+      complexity_lower,
+      complexity_upper,
+      mcse_complexity_n_basis_functions
+    )
+  ) %>%
+  select(
+    `Scenario ID` = scenario_id,
+    `Number of Interactions` = n_interactions,
+    `Interaction Strength (rho)` = rho,
+    `XGBoost Maximum Depth` = xgb_max_depth,
+    `MARS Configuration` = mars_method,
+    `Fidelity RMSE`,
+    `Model Complexity`
+  )
+
+write.csv(
+  final_table,
+  "results/tables/2026.12.14/simulation_results.csv",
+  row.names = FALSE
+)
+
+
 # Charts ------------------------------------------------------------------
 
 plot_data <- mc_summary %>%
@@ -150,7 +233,54 @@ p_depth_1
 p_depth_2
 p_depth_4
 
-# По одному графику
+
+p_additive <- ggplot(
+  plot_data %>%
+    filter(
+      n_interactions == 0,
+      rho == 0
+    ),
+  aes(
+    x = mean_complexity_n_basis_functions,
+    y = mean_fidelity_rmse,
+    color = mars_method,
+    group = mars_method
+  )
+) +
+
+  geom_errorbar(
+    aes(
+      ymin = fidelity_lower,
+      ymax = fidelity_upper
+    ),
+    width = 0.08,
+    linewidth = 1.1
+  ) +
+
+  geom_point(
+    size = 2
+  ) +
+
+  facet_grid(. ~ xgb_max_depth) +
+
+  labs(
+    title = "Fidelity–Complexity Trade-off: Additive DGM",
+    x = "Mean number of basis functions",
+    y = "Mean fidelity RMSE",
+    color = "Surrogate"
+  ) +
+
+  theme_bw() +
+
+  theme(
+    legend.position = "bottom",
+    strip.background = element_rect(fill = "grey90")
+  )
+
+p_additive
+
+
+# savings
 ggsave(
   "results/figures/2026.12.14/plot_fidelity_complexity_tradeoff_depth_1.png",
   plot = p_depth_1,
@@ -168,6 +298,13 @@ ggsave(
 ggsave(
   "results/figures/2026.12.14/plot_depth_fidelity_complexity_tradeoff_4.png",
   plot = p_depth_4,
+  width = 12,
+  height = 8,
+  dpi = 300
+)
+ggsave(
+  "results/figures/2026.12.14/plot_depth_fidelity_complexity_tradeoff_124.png",
+  plot = p_additive,
   width = 12,
   height = 8,
   dpi = 300

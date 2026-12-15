@@ -1,18 +1,9 @@
 # MAIN --------------------------------------------------------------------
 
-# todo
-# 1. Charts
-# 2. Report
-
 # Libraries and external scripts ------------------------------------------
-
-# install.packages("xgboost")
-# install.packages("earth")
 
 library(tidyverse)
 library(tibble)
-library(rpart)
-library(rpart.plot)
 library(xgboost)
 library(earth)
 
@@ -21,17 +12,31 @@ source("R scripts/data_tools.R")
 source("R scripts/models_tools.R")
 source("R scripts/metrics_tools.R")
 
+# global variables:
+#   RANDOM_SEED
+#   N_SIM
+#   N_OBS
+#   P
+#   SNR
+#   TEACHER_SIZE
+#   SURR_SIZE
+#   XGB_PARAMS
+#   metric_names
+#   scenarios
 
 # Simulation --------------------------------------------------------------
 
+# Initialize a list for storing results from all simulation scenarios
 results_list <- list()
 result_index <- 1L
 
 
+# Extract unique combinations of DGM parameters
 dgm_scenarios <- scenarios %>%
   distinct(n_interactions, rho)
 
 
+# Initialize the random state used for reproducibility
 current_random_state <- RANDOM_SEED
 
 message(
@@ -62,6 +67,8 @@ for (i in seq_len(N_SIM)) {
   ## 1. n_interaction (0,1,2)
   ## 2. rho (0, 0.05, 0.15, 0.3)
   for (d in seq_len(nrow(dgm_scenarios))) {
+    # Generate data and prepare the corresponding datasets
+    # Errors at this stage are recorded without terminating the simulation
     dgm_result <- tryCatch(
       {
         dgm <- dgm_scenarios[d, ]
@@ -120,6 +127,7 @@ for (i in seq_len(N_SIM)) {
       }
     )
 
+    # If DGM fails, record the failure
     if (!dgm_result$success) {
       failed_scenarios <- scenarios %>%
         filter(
@@ -157,8 +165,9 @@ for (i in seq_len(N_SIM)) {
         {
           params_i <- XGB_PARAMS
           params_i$max_depth <- depth
-          params_i$seed <- current_random_state # случайность XGBoost привязана к номеру симуляции
+          params_i$seed <- current_random_state # The randomness of XGBoost is tied to the simulation number
 
+          # Fit the XGBoost teacher and get predictions
           teacher_results <- fit_and_pred_xgb(
             target = original_target,
             teacher_train = teacher_train,
@@ -196,6 +205,7 @@ for (i in seq_len(N_SIM)) {
         }
       )
 
+      # If teacher fitting fails, record the failure
       if (!teacher_result$success) {
         failed_scenarios <- scenarios %>%
           filter(
@@ -238,12 +248,14 @@ for (i in seq_len(N_SIM)) {
                 mars_degree == degree
               )
 
+            # Replace the original response with teacher predictions in the surrogate training dataset
             surr_train_i <- update_surr_train(
               surr_train,
               original_target,
               teacher_pred_test
             )
 
+            # Fit MARS and get predictions on the reference sample
             surr_results <- fit_and_pred_mars(
               target = "teacher_pred",
               surr_train = surr_train_i,
@@ -290,13 +302,14 @@ for (i in seq_len(N_SIM)) {
           }
         )
 
+        # If surrogate fitting fails, record the failure
         if (!surrogate_result$success) {
           failed_scenarios <- scenarios %>%
             filter(
               n_interactions == dgm$n_interactions,
               rho == dgm$rho,
               xgb_max_depth == depth,
-              degree == degree
+              mars_degree == degree
             )
 
           for (k in seq_len(nrow(failed_scenarios))) {
@@ -328,26 +341,32 @@ for (i in seq_len(N_SIM)) {
           simulation = i,
           random_seed = current_random_state,
 
+          # Fidelity: approximations between teacher and surrogate predictions.
           fidelity_rmse = fidelity_results$rmse,
           fidelity_mae = fidelity_results$mae,
           fidelity_r2 = fidelity_results$r2,
 
+          # Surrogate complexity: total, interaction, and main-effect bases
           complexity_n_basis_functions = surr_complexity$n_basis_functions,
           complexity_n_interaction_basis_functions = surr_complexity$n_interaction_basis_functions,
           complexity_n_main_effect_basis_functions = surr_complexity$n_main_effect_basis_functions,
 
+          # Teacher predictive performance against observed outcomes
           teacher_rmse = teacher_perfm_results$rmse,
           teacher_mae = teacher_perfm_results$mae,
           teacher_r2 = teacher_perfm_results$r2,
 
+          # Surrogate predictive performance against observed outcomes
           surrogate_rmse = surr_perfm_results$rmse,
           surrogate_mae = surr_perfm_results$mae,
           surrogate_r2 = surr_perfm_results$r2,
 
+          # Teacher estimation accuracy against the true regression function
           teacher_true_rmse = teacher_true_perfm_results$rmse,
           teacher_true_mae = teacher_true_perfm_results$mae,
           teacher_true_r2 = teacher_true_perfm_results$r2,
 
+          # Surrogate estimation accuracy against the true regression function
           surrogate_true_rmse = surr_true_perfm_results$rmse,
           surrogate_true_mae = surr_true_perfm_results$mae,
           surrogate_true_r2 = surr_true_perfm_results$r2,
@@ -373,7 +392,9 @@ for (i in seq_len(N_SIM)) {
   )
 }
 
+# Save all simulation results as an RDS file for subsequent analysis
 saveRDS(results_list, file = "results/my_results_list.rds")
 
 # Analisys of results -----------------------------------------------------
 # go to the analysis_of_results.R
+# Result summarization and visualization are performed separately

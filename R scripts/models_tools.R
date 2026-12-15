@@ -33,13 +33,9 @@ fit_and_pred_xgb <- function(
     early_stopping_rounds = early_stopping_rounds,
     verbose = 0
   )
-  # if (!isTRUE(model$converged)) {     этот пример для gml а надо для xgb
-  #   stop("Teacher model did not converge")
-  # }
+
   pred_test <- predict(model, dtest)
   pred_reference <- predict(model, dreference)
-
-  # print(calc_metrics(pred_test, test_data$y))
 
   return(
     list(
@@ -74,9 +70,6 @@ fit_and_pred_mars <- function(
     degree = degree,
     nprune = nprune
   )
-  # if (!isTRUE(model$converged)) {     этот пример для gml а надо для mars
-  #   stop("Surrogate model did not converge")
-  # }
 
   reference_predictors <- setdiff(names(reference), reference_target)
   reference_x <- reference %>%

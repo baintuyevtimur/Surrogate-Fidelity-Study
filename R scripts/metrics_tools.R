@@ -18,18 +18,13 @@ calc_metrics <- function(pred, actual) {
 }
 
 
-
 calc_mars_complexity <- function(model) {
-  
   selected_terms <- model$selected.terms
-  
-  # Exclude the intercept (term 1)
+
   selected_terms <- selected_terms[selected_terms != 1]
-  
-  # Total number of basis functions
+
   n_basis_functions <- length(selected_terms)
-  
-  # Handle intercept-only models
+
   if (n_basis_functions == 0) {
     return(data.frame(
       n_basis_functions = 0L,
@@ -37,30 +32,24 @@ calc_mars_complexity <- function(model) {
       n_interaction_basis_functions = 0L
     ))
   }
-  
-  # Extract directions for selected terms only
+
   selected_dirs <- model$dirs[
     selected_terms,
     ,
     drop = FALSE
   ]
-  
-  # Count the number of predictors in each basis function
+
   predictors_per_term <- rowSums(selected_dirs != 0)
-  
-  # Classify basis functions
+
   n_main_effect_basis_functions <-
     sum(predictors_per_term == 1)
-  
+
   n_interaction_basis_functions <-
     sum(predictors_per_term >= 2)
-  
-  # Return complexity measures
+
   data.frame(
     n_basis_functions = n_basis_functions,
-    n_main_effect_basis_functions =
-      n_main_effect_basis_functions,
-    n_interaction_basis_functions =
-      n_interaction_basis_functions
+    n_main_effect_basis_functions = n_main_effect_basis_functions,
+    n_interaction_basis_functions = n_interaction_basis_functions
   )
 }
