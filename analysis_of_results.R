@@ -143,7 +143,7 @@ final_table <- mc_summary %>%
 
     complexity_lower = mean_complexity_n_basis_functions -
       qt(0.975, df = n_success_complexity_n_basis_functions - 1) *
-        mcse_fidelity_rmse,
+      mcse_complexity_n_basis_functions,
     complexity_upper = mean_complexity_n_basis_functions +
       qt(0.975, df = n_success_complexity_n_basis_functions - 1) *
         mcse_complexity_n_basis_functions
@@ -179,7 +179,7 @@ final_table <- final_table %>%
 
 write.csv(
   final_table,
-  "results/tables/2026.12.14/simulation_results.csv",
+  "results/tables/2026.12.16/simulation_results.csv",
   row.names = FALSE
 )
 
@@ -261,7 +261,8 @@ p_additive <- ggplot(
     size = 2
   ) +
 
-  facet_grid(. ~ xgb_max_depth) +
+  facet_grid(. ~ xgb_max_depth,
+             labeller = label_both) +
 
   labs(
     title = "Fidelity–Complexity Trade-off: Additive DGM",
