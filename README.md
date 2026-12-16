@@ -79,10 +79,13 @@ $$
 $$
 m_{1,\rho}(X)=m_A(X)+\gamma_1(\rho)h_{12}(X_1,X_2),
 $$
+
 where 
+
 $$
 𝛾_1(𝜌)=\sqrt{\frac{4𝜌}{1 − 𝜌}}
 $$  
+
 is the interaction strength coefficient, and 𝜌 denotes the proportion of the variance of the regression function attributable to the interaction
 
 - True regression function with two interactions:
@@ -90,10 +93,13 @@ is the interaction strength coefficient, and 𝜌 denotes the proportion of the 
 $$
 m_{2,\rho}(X)=m_A(X)+\gamma_2(\rho)h_{12}(X_1,X_2)+\gamma_2(\rho)h_{34}(X_3,X_4),
 $$
+
 where 
+
 $$
 𝛾_2(𝜌)=\sqrt{\frac{2𝜌}{1 − 𝜌}}
 $$  
+
 is the interaction strength coefficient
 - The signal-to-noise ratio (SNR) is kept constant at 5. This ensures that the relative noise level remains constant, so that differences in the results are not driven by changes in the signal-to-noise ratio.
 
